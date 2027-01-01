@@ -9,7 +9,12 @@ def weights(path):
             tag,d,k=struct.unpack('<4sII',f.read(12))
             if tag!=b'VT01' or not 1<=d<=65536 or not 2<=k<=4096 or path.stat().st_size!=12+4*(d+1)*k:
                 raise ValueError('Invalid VT01 checkpoint')
-        data=np.memmap(path,mode='r',offset=12,dtype='<f4')
+            if (d+1)*k<=16384:
+                # Avoid setting up a memory mapping for tiny models.
+                data=np.frombuffer(f.read(),dtype='<f4')
+                if data.size!=(d+1)*k: raise ValueError('Short read')
+            else:
+                data=np.memmap(f,mode='r',offset=12,dtype='<f4')
         return data[:-k].reshape(k,d),data[-k:]
     if path.suffix=='.safetensors':
         from safetensors.numpy import load_file
@@ -24,8 +29,16 @@ def weights(path):
     if not 2<=len(w)<=4096 or not 1<=w.shape[1]<=65536:raise ValueError('Invalid classifier dimensions')
     return w,b
 
-def infer(model,inputs,dll,chunk=128):
-    if inputs.dtype!=np.float32 or inputs.ndim!=2 or not len(inputs) or chunk<1:raise ValueError('Expected nonempty float32 matrix')
+def session(model,dll):
+    dimensions=None
+    def predict(inputs,chunk=128):
+        if inputs.dtype!=np.float32 or inputs.ndim!=2 or not len(inputs) or chunk<1:raise ValueError('Expected nonempty float32 matrix')
+        if dimensions is not None and inputs.shape[1]!=dimensions:raise ValueError('Feature count mismatch')
+        outputs=np.empty(len(inputs),'i')
+        for i in range(0,len(inputs),chunk):
+            run(np.ascontiguousarray(inputs[i:i+chunk]),outputs[i:i+chunk])
+        return outputs
+
     if model.suffix=='.onnx':
         import onnxruntime as rt
         opts=rt.SessionOptions()
@@ -39,17 +52,17 @@ def infer(model,inputs,dll,chunk=128):
             out[:]=scores.argmax(axis=1)
     else:
         w,b=weights(model)
-        if w.shape[1]!=inputs.shape[1]:raise ValueError('Feature count mismatch')
-        raw=w.base if model.suffix=='.vt' else np.concatenate((w.ravel(),b))
-        if raw.ctypes.data!=w.ctypes.data and model.suffix=='.vt':raise ValueError('Unexpected offset')
+        dimensions=w.shape[1]
+        raw=w if model.suffix=='.vt' else np.concatenate((w.ravel(),b))
+        if model.suffix=='.vt' and b.ctypes.data!=w.ctypes.data+w.nbytes:raise ValueError('Unexpected offset')
         fn=ct.CDLL(str(dll.resolve())).vt_predict
         fn.argtypes=[ct.c_void_p,ct.c_void_p,ct.c_int,ct.c_int,ct.c_int,ct.c_void_p]
         def run(x,out):
             if fn(raw.ctypes.data,x.ctypes.data,len(x),x.shape[1],len(w),out.ctypes.data):raise ValueError('Invalid inference')
-    outputs=np.empty(len(inputs),'i')
-    for i in range(0,len(inputs),chunk):
-        run(np.ascontiguousarray(inputs[i:i+chunk]),outputs[i:i+chunk])
-    return outputs
+    return predict
+
+def infer(model,inputs,dll,chunk=128):
+    return session(model,dll)(inputs,chunk)
 
 if __name__=='__main__':
     p=argparse.ArgumentParser()

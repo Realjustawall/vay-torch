@@ -1,0 +1,12 @@
+{
+  "first_open_and_predict_ms": 1.9566,
+  "reopen": {
+    "median_ms": 0.2178,
+    "p95_ms": 0.4168
+  },
+  "resident": {
+    "median_ms": 0.0043,
+    "p95_ms": 0.0045
+  },
+  "peak_rss": 32526336
+}

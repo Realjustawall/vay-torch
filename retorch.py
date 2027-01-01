@@ -7,7 +7,7 @@ def sample_gpu():
     p=subprocess.run(['nvidia-smi','--query-gpu=memory.used','--format=csv,noheader,nounits'],capture_output=True,text=True,timeout=6)
     return int(p.stdout.splitlines()[0])
 
-def run(args,lean,prompts):
+def run(args,lean,prompts,on_result=None):
     with tempfile.TemporaryDirectory() as tmp:
         folder=Path(tmp)
         key=secrets.token_hex(32)
@@ -35,7 +35,7 @@ def run(args,lean,prompts):
                 try:
                     if request('health')['status']=='ok':break
                 except OSError:pass
-                time.sleep(.2)
+                time.sleep(min(.2,.005*1.4**_))
             else:raise TimeoutError('Loading timed out')
             def snapshot():
                 m=child.memory_info()
@@ -48,6 +48,9 @@ def run(args,lean,prompts):
                 output=result['content']
                 ids=result.get('tokens',[])
                 if not output and not ids:raise RuntimeError('Empty generation')
+                if on_result:
+                    on_result(output,elapsed)
+                    continue
                 record['runs'].append(dict(seconds=elapsed,timing=result['timings'],output=output,ids=ids,memory=snapshot()))
             return record
         finally:
@@ -65,7 +68,18 @@ if __name__=='__main__':
     p.add_argument('--profile',choices=['stream','lean'],default='lean')
     p.add_argument('--reverse',action='store_true')
     p.add_argument('--out',type=Path)
+    p.add_argument('--interactive',action='store_true')
     args=p.parse_args()
+    if args.interactive:
+        if args.compare or args.out: p.error('Use interactive mode without compare or report')
+        def prompts():
+            while True:
+                try: line=input('> ')
+                except EOFError: return
+                if line=='/exit': return
+                if line.strip(): yield line
+        run(args,True,prompts(),lambda answer,s:print(answer,flush=True))
+        raise SystemExit
     if args.context<128 or args.context>131072:p.error('Context outside supported range')
     if args.out and args.out.exists():p.error('Use a new output path')
     if not 1<=args.tokens<args.context or not args.model.is_file():p.error('Invalid input')
