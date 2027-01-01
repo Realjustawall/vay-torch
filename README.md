@@ -1,6 +1,16 @@
-[Language training, memory modes and measurements](LANGUAGE.md) · [Memory experiment](MEMORY.md)
+# VayTorch and VayRetorch
 
-# VayTorch and VayRetorch for Windows x64
+Train a byte-level transformer on local text, resume a checkpoint, and open the resulting model in a persistent VayRetorch session. The CPU path uses NumPy. GPU training with `aten:cuda:0` requires CUDA PyTorch.
+
+[Language training](LANGUAGE.md) | [Memory experiments](MEMORY.md) | [Inference and model files](INFERENCE.md)
+
+    python train_text.py input.txt model.npz --epochs 1 --compact --recompute
+    python retorch.py model.npz --export-vlm model.vlm
+    python retorch.py model.vlm --interactive --temperature 0.8 --top-k 16
+
+Use Python with numpy and psutil. The original Windows classifier archive predates the transformer and VLM1 tools. Run these commands from the source checkout.
+
+## Windows x64 classifier
 
 Experimental. Verify preview.zip with SHA256SUMS, extract to a new folder and use an AVX2/FMA CPU. The standalone executable and DLL train and run dense multiclass linear classifiers with float32 weights, stable softmax cross entropy and mini-batch SGD. They do not implement general autograd, deep architectures, LLM training or GPU training. Build with MinGW GCC using `./build.ps1 -Out ./out`. The standalone `vaytorch.exe` and `vaytorch.dll` need no JavaScript runtime. `preview.zip` contains a ready-to-run Windows x64 preview; verify it against `SHA256SUMS` before extraction.
 

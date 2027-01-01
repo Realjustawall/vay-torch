@@ -9,3 +9,7 @@ __pycache__/
 *.log
 
 /moments.dll
+
+*.npz
+*.vlm
+*.gguf

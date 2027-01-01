@@ -144,7 +144,8 @@ def unpack_moment(x):
     return (x.astype(np.uint32)<<16).view(np.float32)
 
 class AdamW:
-    def __init__(self,params,lr=0.0003,compact=False):
+    def __init__(self,params,lr=0.0003,compact=False,offload=False):
+        self.offload=offload
         self.params=list(params)
         self.lr=lr
         self.step_id=0
@@ -159,6 +160,9 @@ class AdamW:
                 self.kernel.argtypes=[ct.c_void_p]*4+[ct.c_size_t]+[ct.c_float]*3
                 self.kernel.restype=None
         def zeros(p):
+            if offload:
+                if not p.device.startswith('aten:'): raise ValueError('Offload requires ATen CUDA')
+                return p.xp.zeros_like(p.data,device='cpu',dtype=p.xp.bfloat16 if compact else p.dtype)
             if not compact: return p.xp.zeros_like(p.data)
             if p.device=='cpu' and p.dtype==np.float32: return np.zeros(p.shape,np.uint16)
             if p.device.startswith('aten:'): return p.xp.zeros_like(p.data,dtype=p.xp.bfloat16)
@@ -181,13 +185,16 @@ class AdamW:
         t=self.step_id
         xp=p.xp
         if p.device.startswith('aten:'):
-            if self.compact:
+            if self.offload:
+                m=m.to(p.data.device,dtype=p.dtype)
+                v=v.to(p.data.device,dtype=p.dtype)
+            elif self.compact:
                 m,v=m.float(),v.float()
             m.lerp_(p.grad,.1)
             v.mul_(.999).addcmul_(p.grad,p.grad,value=.001)
             denom=v.sqrt().div_((1-.999**t)**.5).add_(1e-8)
             p.data.mul_(1-self.lr*.01).addcdiv_(m,denom,value=-self.lr/(1-.9**t))
-            if self.compact:
+            if self.compact or self.offload:
                 self.lookup[p][0].copy_(m)
                 self.lookup[p][1].copy_(v)
             del denom

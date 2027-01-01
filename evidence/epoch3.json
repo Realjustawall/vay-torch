@@ -1,0 +1,12 @@
+{
+  "model": "vt-epoch3.vlm",
+  "bytes": 119439424,
+  "corpus": "86c4e6aa9db7c042ec79f339dcb96d42b0075e16b8fc2e86bf0ca57e2dc565ed",
+  "targets": 111488,
+  "correct": 56502,
+  "accuracy": 0.5067989380022963,
+  "loss": 1.6614737510681152,
+  "perplexity": 5.267067473687854,
+  "seconds": 86.43763990000298,
+  "peak_bytes": 171130880
+}

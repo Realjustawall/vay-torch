@@ -1,0 +1,24 @@
+[
+  {
+    "bytes": 358339613,
+    "open_ms": 136.76309999937075,
+    "open_through_first_byte_ms": 166.54360000029556,
+    "rss_at_open": 148217856,
+    "peak_bytes": 157716480,
+    "warm_bytes_s": 92.67913065843864,
+    "sha256": "0cceeea8f526ad4a377ebf8d4f8264ce1b00f27b5284cd911f7fffb23bbcb6ef",
+    "whole_worker_s": 3.145782199997484,
+    "file": "vt-epoch3.npz"
+  },
+  {
+    "bytes": 119439424,
+    "open_ms": 1.190799997857539,
+    "open_through_first_byte_ms": 57.93740000081016,
+    "rss_at_open": 28307456,
+    "peak_bytes": 156475392,
+    "warm_bytes_s": 92.576038196869,
+    "sha256": "0cceeea8f526ad4a377ebf8d4f8264ce1b00f27b5284cd911f7fffb23bbcb6ef",
+    "whole_worker_s": 3.0961268000028213,
+    "file": "vt-epoch3.vlm"
+  }
+]

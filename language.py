@@ -12,6 +12,14 @@ def layout(width,layers,length):
         yield 4*width,width
     yield width,256
 
+def memory_plan(width=640,layers=6,length=64,compact=False):
+    """Lower bound only. Excludes activations, temporary arrays and runtime."""
+    if width%10 or min(width,layers,length)<1: raise ValueError('Invalid architecture')
+    weights=sum(a*b for a,b in layout(width,layers,length))
+    return dict(parameters=weights,weight_bytes=weights*4,
+                moment_bytes=weights*(4 if compact else 8),
+                minimum_training_bytes=weights*(8 if compact else 12)+length*length*4)
+
 def initial(seed=711,width=640,layers=6,length=64):
     rng=np.random.default_rng(seed)
     for shape in layout(width,layers,length):
@@ -33,7 +41,11 @@ def transform(h,p,mask,reference=False,head=False,cache=None,offset=0):
         z=a-a.mean(-1,keepdim=True) if reference else a-a.mean()
         return z*((z*z).mean(-1,keepdim=True)+1e-5)**-.5 if reference else z*((z*z).mean()+1e-5)**-.5
     def swap(a,i,j): return a.transpose(i,j) if reference else a.swap(i,j)
-    def linear(a,w): return (a.reshape(-1,w.shape[0])@w).reshape(b,t,w.shape[1])
+    def linear(a,w):
+        rows=a.reshape(-1,w.shape[0])
+        if not reference and hasattr(w,'project'):
+            return Tensor(w.project(rows.data).reshape(b,t,w.shape[1]))
+        return (rows@w).reshape(b,t,w.shape[1])
     if head: return linear(norm(h),next(p))
     packed=linear(norm(h),next(p)).reshape(b,t,3,10,d//10)
     q,k,v=[swap(packed[:,:,i],1,2) for i in range(3)]
@@ -52,7 +64,8 @@ def transform(h,p,mask,reference=False,head=False,cache=None,offset=0):
 
 
 class LM:
-    def __init__(self,device='cpu',seed=711,width=640,layers=6,length=64,compact=False,recompute=False,*,_weights=None):
+    def __init__(self,device='cpu',seed=711,width=640,layers=6,length=64,compact=False,recompute=False,*,_weights=None,offload=False):
+        self.offload=offload
         self.recompute=recompute
         self.compact=compact
         if width%10 or min(width,layers,length)<1: raise ValueError('Invalid architecture')
@@ -81,7 +94,7 @@ class LM:
                 raise ValueError('Expected integer byte IDs in [0,255]')
         if any(p.grad is not None for p in self.params):
             raise RuntimeError('Clear external gradients before train_step')
-        if self.opt is None: self.opt=AdamW(self.params,compact=self.compact)
+        if self.opt is None: self.opt=AdamW(self.params,compact=self.compact,offload=self.offload)
         if self.recompute: return self._checkpoint_step(x,y)
         loss=self(x).ce(self.xp.asarray(y))
         if not bool(self.xp.isfinite(loss.data)): raise FloatingPointError("Nonfinite loss")
@@ -116,8 +129,11 @@ class LM:
         embedding.backward(gradient,consume=consume)
         return float(loss.data)
 
-    def decode(self,prefix,count):
+    def decode(self,prefix,count,temperature=0.,top_k=0,seed=711):
         """Greedy byte IDs. Rebuild at context rollover for learned positions."""
+        if not np.isfinite(temperature) or temperature<0 or not 0<=top_k<=256:
+            raise ValueError("Invalid sampling settings")
+        rng=np.random.default_rng(seed)
         ids=list(prefix)
         if not ids or count<0: raise ValueError('Invalid prefix or count')
         limit=self.config[-1]
@@ -132,7 +148,16 @@ class LM:
                 for pair in cache:
                     h=transform(h,p,self.mask,cache=pair,offset=offset)
                 logits=transform(h[:,-1:],p,self.mask,head=True)
-                token=int(logits.data[0,-1].argmax())
+                scores=logits.data[0,-1]
+                if temperature==0:
+                    token=int(scores.argmax())
+                else:
+                    if self.xp is not np:
+                        scores=scores.cpu().numpy() if hasattr(scores,'cpu') else scores.get()
+                    order=np.argsort(-scores,kind='stable')[:top_k or 256]
+                    values=scores[order].astype(np.float64)
+                    prob=np.exp((values-values[0])/temperature)
+                    token=int(rng.choice(order,p=prob/prob.sum()))
                 offset+=len(tokens)
                 ids.append(token)
             yield token
@@ -173,12 +198,14 @@ class LM:
             if temp is not None: temp.unlink(missing_ok=True)
 
     @classmethod
-    def load(cls,path,device='cpu',training=False):
+    def load(cls,path,device='cpu',training=False,offload=False):
         with np.load(path,allow_pickle=False) as f:
-            model=cls(device,*map(int,f['config']),compact=bool(f.get('compact',False)),_weights=f)
+            model=cls(device,*map(int,f['config']),compact=bool(f.get('compact',False)),_weights=f,offload=offload)
             targets=[]
+            if training and (int(f['step'])<0 or not np.isfinite(float(f['lr'])) or float(f['lr'])<0):
+                raise ValueError('Invalid optimizer settings')
             if training and int(f['step']):
-                model.opt=AdamW(model.params,float(f['lr']),model.compact)
+                model.opt=AdamW(model.params,float(f['lr']),model.compact,offload)
                 model.opt.step_id=int(f['step'])
                 targets.extend(a for pair in model.opt.states for a in pair)
             for i,a in enumerate(targets,len(model.params)):
@@ -192,7 +219,7 @@ class LM:
                         w=pack_moment(w)
                 expected=np.uint16 if model.compact and device=='cpu' and i>=len(model.params) else np.float32
                 if w.shape!=a.shape or w.dtype!=expected: raise ValueError('Incompatible tensor')
-                a[:]=model.xp.asarray(w)
+                a[:]=model.xp.from_numpy(w) if offload else model.xp.asarray(w)
             return model
 
 def batches(raw,length,batch,seed,train):
