@@ -1,0 +1,9 @@
+# Generated benchmark outputs
+out/
+*.bin
+*.vt
+*.csv
+*.csv.gz
+__pycache__/
+*.pyc
+*.log
