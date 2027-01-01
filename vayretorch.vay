@@ -10,7 +10,7 @@ Fn normalize(Buf x,Buf out,Int d){
  For i,d {out[i]*=scale;}
  Return 0;
 }
-Fn project(Buf x,Buf w,Int base,Buf out,Int rows,Int cols){
+Fn project(Buf x,View w,Int base,Buf out,Int rows,Int cols){
  fill(out,0);
  If bits(w,0)==827411542 {
   Let pos,4*(base+cols);
@@ -27,9 +27,9 @@ Fn project(Buf x,Buf w,Int base,Buf out,Int rows,Int cols){
  }
  Return rows*cols;
 }
-Fn attend(Buf q,Buf cache,Int start,Int t,Int d,Buf out){
+Fn attend(Buf scores,Buf q,Buf cache,Int start,Int t,Int d,Buf out){
  Let headWidth,d/10;
- Buf scores,t+1;
+
  fill(out,0);
  For h,10 {
   Let off,h*headWidth;
@@ -49,11 +49,50 @@ Fn attend(Buf q,Buf cache,Int start,Int t,Int d,Buf out){
  }
  Return 0;
 }
+Fn sample(Buf logits,Buf rank,Real temp,Int k){
+ Let best,0;
+ For i,256 {
+  check(finite(logits[i]));
+  If logits[i]>logits[best] {best=i;}
+ }
+ If temp==0 {Return best;}
+ If k==1 {Return best;}
+ If k==0 {k=256;}
+ For i,256 {
+  Let j,i;
+  Let moving,1;
+  While moving {
+   If j>0 {
+    If logits[i]>logits[integer(rank[j-1])] {
+     rank[j]=rank[j-1];j-=1;
+    } Else {moving=0;}
+   } Else {moving=0;}
+  }
+  rank[j]=i;
+ }
+ Let sum,0.0;Let high,logits[best];
+ For i,k {
+  Let j,integer(rank[i]);logits[j]=exp((logits[j]-high)/temp);sum+=logits[j];
+ }
+ Let threshold,uniform()*sum;
+ For i,k {
+  Let j,integer(rank[i]);threshold-=logits[j];
+  If threshold<0 {Return j;}
+ }
+ Return best;
+}
 Main {
- Buf w,0;read(w,1,4);
+ View w,1;
  Buf prompt,0;text(prompt,2);
  Let count,arg(3);
- check(len(prompt)>0);
+ check(len(prompt)>0);check(argc()<=6);
+ Let temp,0.0;Let k,0;Let rng,711;
+ If argc()>=4 {temp=decimal(4);check(temp>=0);}
+ If argc()>=5 {k=arg(5);check(k<=256);}
+ If argc()>=6 {rng=arg(6);}
+ seed(rng);
+ Let interactive,0;
+ If len(prompt)==1 {If prompt[0]==45 {interactive=1;}}
  Let packed,bits(w,0)==827411542;
  If packed==0 {check(bits(w,0)==827149398);}
  Let d,integer(bits(w,3));
@@ -66,7 +105,10 @@ Main {
  } Else {check(len(w)==16+(512.0+limit)*d+12.0*depth*d*d);}
  Buf cache,2.0*d*depth*limit;
  Buf x,d;Buf z,d;Buf q,d*3;Buf a,d;Buf tmp,d;Buf mid,4*d;Buf logits,256;
- Buf ids,limit;
+ Buf ids,limit;Buf scores,limit;Buf rank,256;
+ Let active,1;
+ If interactive {active=line(prompt);}
+ While active {
  Let n,len(prompt);
  If n>limit {n=limit;}
  For i,n {ids[i]=prompt[len(prompt)-n+i];}
@@ -82,7 +124,7 @@ Main {
     b+=integer(project(z,w,b,q,d,3*d));
     Let start,layer*limit*2*d;
     For j,2*d {cache[start+t*2*d+j]=q[d+j];}
-    attend(q,cache,start,t,d,a);
+    attend(scores,q,cache,start,t,d,a);
     b+=integer(project(a,w,b,tmp,d,d));
     For j,d {x[j]+=tmp[j];}
     normalize(x,z,d);
@@ -93,13 +135,15 @@ Main {
    }
    If t==n-1 {normalize(x,z,d);project(z,w,b,logits,d,256);}
   }
-  Let next,0;
-  For j,256 {If logits[j]>logits[next] {next=j;}}
+  Let next,integer(sample(logits,rank,temp,k));
   emit(next);
   If n==limit {
    For i,n-1 {ids[i]=ids[i+1];}
    offset=0;
   } Else {offset=n;n+=1;}
   ids[n-1]=next;
+ }
+  active=0;
+  If interactive {emit(10);active=line(prompt);}
  }
 }
