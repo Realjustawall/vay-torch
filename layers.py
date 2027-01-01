@@ -86,3 +86,44 @@ def cosine_lr(peak,step,total):
 def mse(a,b):
     loss=(a-b)**2
     return loss.reshape(-1).mean()
+
+class ConvND:
+    """Valid channels-last convolution for 1D, 2D or 3D inputs."""
+    def __init__(self,channels,outputs,kernel,rng,device='cpu',stride=1):
+        self.kernel=tuple(kernel)
+        if len(self.kernel) not in (1,2,3) or min(*self.kernel,channels,outputs,stride)<1:
+            raise ValueError('Invalid convolution dimensions')
+        self.stride=stride
+        xp=backend(device)
+        scale=(channels*np.prod(self.kernel))**-.5
+        weights=rng.normal(0,scale,(*self.kernel,channels,outputs)).astype('f')
+        self.params=[Tensor(xp.asarray(weights),True),Tensor(xp.asarray(np.zeros(outputs,'f')),True)]
+
+    def __call__(self,x):
+        w,b=self.params
+        if len(x.shape)!=len(self.kernel)+2 or x.shape[-1]!=w.shape[-2]:
+            raise ValueError('Expected batch, spatial axes, channels')
+        sizes=tuple((n-k)//self.stride+1 for n,k in zip(x.shape[1:-1],self.kernel))
+        if min(sizes)<1: raise ValueError('Kernel exceeds input')
+        result=b
+        for pos in np.ndindex(self.kernel):
+            slices=tuple(slice(i,i+n*self.stride,self.stride) for i,n in zip(pos,sizes))
+            rows=x[(slice(None),*slices,slice(None))].reshape(-1,x.shape[-1])
+            result=rows@w[pos]+result
+        return result.reshape(x.shape[0],*sizes,w.shape[-1])
+
+class AveragePoolND:
+    """Non-overlapping channels-last average pooling, dropping incomplete tiles."""
+    params=()
+    def __init__(self,kernel):
+        self.kernel=tuple(kernel)
+        if not self.kernel or min(self.kernel)<1: raise ValueError('Invalid pool size')
+    def __call__(self,x):
+        if len(x.shape)!=len(self.kernel)+2: raise ValueError('Wrong rank')
+        sizes=[n//k for n,k in zip(x.shape[1:-1],self.kernel)]
+        if min(sizes)<1: raise ValueError('Pool exceeds input')
+        key=tuple(slice(0,n*k) for n,k in zip(sizes,self.kernel))
+        dims=[v for pair in zip(sizes,self.kernel) for v in pair]
+        a=x[(slice(None),*key,slice(None))].reshape(x.shape[0],*dims,x.shape[-1])
+        for i in range(len(sizes)): a=a.mean(2*i+2)
+        return a.reshape(x.shape[0],*sizes,x.shape[-1])

@@ -52,7 +52,7 @@ class Tensor:
             a=a.cpu().numpy() if self.device.startswith("aten:") else a.get()
         return Tensor(xp.asarray(a,dtype),self.requires_grad)
 
-    def backward(self, seed=None):
+    def backward(self, seed=None, *, consume=None):
         if not self.requires_grad or (seed is None and np.prod(self.shape)!=1):
             raise ValueError('Expected differentiable scalar or explicit seed')
         order,seen=[],set()
@@ -64,16 +64,23 @@ class Tensor:
         visit(self)
         del visit
         grads={self:self.xp.ones_like(self.data) if seed is None else seed}
-        for x in reversed(order):
+        seen.clear()
+        while order:
+            x=order.pop()
             g=grads.pop(x)
             if not x.edges:
                 x.grad=g if x.grad is None else x.grad+g
+                if consume is not None:
+                    consume(x)
             for p,fn in x.edges:
                 v=fn(g)
                 while v.ndim>len(p.shape): v=v.sum(0)
                 for i,n in enumerate(p.shape):
                     if n==1 and v.shape[i]!=1: v=v.sum(i,keepdims=True)
                 grads[p]=v if p not in grads else grads[p]+v
+
+            if consume is not None:
+                x.edges.clear()
 
     def __add__(self,b):
         if not isinstance(b,Tensor): return Tensor(self.data+b,edges=[(self,lambda g:g)])
@@ -121,47 +128,101 @@ class Tensor:
         e=xp.exp(z)
         d=e.sum(1)
         loss=(xp.log(d)-z[rows,y.ravel()]).mean()
+        if not tracking.get(): return Tensor(loss)
         p=e/d[:,None]
         p[rows,y.ravel()]-=1
         return Tensor(loss,edges=[(self,lambda g:p.reshape(self.shape)*(g/len(a)))])
 
+
+
+def pack_moment(x):
+    # Round FP32 to nearest even BF16, retaining the full exponent range.
+    u=x.view(np.uint32)
+    return ((u+0x7fff+((u>>16)&1))>>16).astype(np.uint16)
+
+def unpack_moment(x):
+    return (x.astype(np.uint32)<<16).view(np.float32)
+
 class AdamW:
-    def __init__(self,params,lr=0.0003):
+    def __init__(self,params,lr=0.0003,compact=False):
         self.params=list(params)
         self.lr=lr
         self.step_id=0
-        self.states=[(p.xp.zeros_like(p.data),p.xp.zeros_like(p.data)) for p in self.params]
+        self.compact=compact
+        self.kernel=None
+        if compact and self.params and self.params[0].device=='cpu':
+            import ctypes as ct
+            from pathlib import Path
+            path=Path(__file__).with_name('moments.dll')
+            if path.is_file():
+                self.kernel=ct.CDLL(str(path)).update_compact
+                self.kernel.argtypes=[ct.c_void_p]*4+[ct.c_size_t]+[ct.c_float]*3
+                self.kernel.restype=None
+        def zeros(p):
+            if not compact: return p.xp.zeros_like(p.data)
+            if p.device=='cpu' and p.dtype==np.float32: return np.zeros(p.shape,np.uint16)
+            if p.device.startswith('aten:'): return p.xp.zeros_like(p.data,dtype=p.xp.bfloat16)
+            raise ValueError('Compact moments require CPU float32 or ATen CUDA')
+        self.states=[(zeros(p),zeros(p)) for p in self.params]
+        self.lookup=dict(zip(self.params,self.states))
+
+    def backward_step(self,loss):
+        # Only for independent storage, without parameter views or tied aliases.
+        self.step_id+=1
+        loss.backward(consume=self.update)
+
     def step(self):
         self.step_id+=1
+        for p in self.params:
+            self.update(p)
+
+    def update(self,p):
+        m,v=self.lookup[p]
         t=self.step_id
-        for p,(m,v) in zip(self.params,self.states):
-            xp=p.xp
-            if p.device.startswith('aten:'):
-                m.lerp_(p.grad,.1)
-                v.mul_(.999).addcmul_(p.grad,p.grad,value=.001)
-                denom=v.sqrt().div_((1-.999**t)**.5).add_(1e-8)
-                p.data.mul_(1-self.lr*.01).addcdiv_(m,denom,value=-self.lr/(1-.9**t))
-                del denom
-            elif xp is not np:
-                m*=.9
-                m+=.1*p.grad
-                v*=.999
-                v+=.001*p.grad*p.grad
-                p.data*=1-self.lr*.01
-                p.data-=self.lr/(1-.9**t)*m/(xp.sqrt(v/(1-.999**t))+1e-8)
-            else:
-                # Keep temporary arrays within a small block, including for large matrices.
-                g=p.grad.reshape(-1)
-                a=p.data.reshape(-1)
-                if not np.shares_memory(a,p.data):
-                    raise ValueError('AdamW requires contiguous weights')
-                for i in range(0,g.size,65536):
-                    sl=slice(i,i+65536)
-                    u,r=m.reshape(-1)[sl],v.reshape(-1)[sl]
-                    u*=.9
-                    u+=.1*g[sl]
-                    r*=.999
-                    r+=.001*g[sl]*g[sl]
-                    a[sl]*=1-self.lr*.01
-                    a[sl]-=self.lr/(1-.9**t)*u/(np.sqrt(r/(1-.999**t))+1e-8)
-            p.grad=None
+        xp=p.xp
+        if p.device.startswith('aten:'):
+            if self.compact:
+                m,v=m.float(),v.float()
+            m.lerp_(p.grad,.1)
+            v.mul_(.999).addcmul_(p.grad,p.grad,value=.001)
+            denom=v.sqrt().div_((1-.999**t)**.5).add_(1e-8)
+            p.data.mul_(1-self.lr*.01).addcdiv_(m,denom,value=-self.lr/(1-.9**t))
+            if self.compact:
+                self.lookup[p][0].copy_(m)
+                self.lookup[p][1].copy_(v)
+            del denom
+        elif xp is not np:
+            m*=.9
+            m+=.1*p.grad
+            v*=.999
+            v+=.001*p.grad*p.grad
+            p.data*=1-self.lr*.01
+            p.data-=self.lr/(1-.9**t)*m/(xp.sqrt(v/(1-.999**t))+1e-8)
+        else:
+            # Keep temporary arrays within a small block, including for large matrices.
+            g=p.grad.reshape(-1)
+            a=p.data.reshape(-1)
+            if not np.shares_memory(a,p.data):
+                raise ValueError('AdamW requires contiguous weights')
+            if (self.kernel and g.dtype==a.dtype==np.float32 and a.size==g.size
+                    and all(z.flags.c_contiguous and z.flags.aligned for z in (a,g,m,v))
+                    and m.dtype==v.dtype==np.uint16 and m.size==v.size==a.size):
+                self.kernel(a.ctypes.data,g.ctypes.data,m.ctypes.data,v.ctypes.data,
+                            a.size,1-self.lr*.01,self.lr/(1-.9**t),1-.999**t)
+                p.grad=None
+                return
+            for i in range(0,g.size,65536):
+                sl=slice(i,i+65536)
+                u,r=m.reshape(-1)[sl],v.reshape(-1)[sl]
+                if self.compact:
+                    u,r=unpack_moment(u),unpack_moment(r)
+                u*=.9
+                u+=.1*g[sl]
+                r*=.999
+                r+=.001*g[sl]*g[sl]
+                a[sl]*=1-self.lr*.01
+                a[sl]-=self.lr/(1-.9**t)*u/(np.sqrt(r/(1-.999**t))+1e-8)
+                if self.compact:
+                    m.reshape(-1)[sl]=pack_moment(u)
+                    v.reshape(-1)[sl]=pack_moment(r)
+        p.grad=None

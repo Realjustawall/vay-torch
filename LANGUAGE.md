@@ -10,7 +10,7 @@ Use raw UTF-8 text or source code. The vocabulary is 256 byte values. The model 
     python train_text.py input.txt model.npz --steps 100 --resume
     python train_text.py input.txt gpu.npz --device aten:cuda:0
 
-The final 10% of bytes are reserved before windowing. Incomplete windows are discarded. Avoid using repeated test observations to tune a model. Generation uses greedy decoding and recomputes the window. This is a text completion experiment without instruction tuning.
+The final 10% of bytes are reserved before windowing. Incomplete windows are discarded. Avoid using repeated test observations to tune a model. Generation now caches keys and values until learned positions roll over. The comparison script still uses full-window decoding for both engines. This is a text completion experiment without instruction tuning.
 
 ## Reproduce
 
@@ -41,4 +41,4 @@ The outputs remain repetitive. No question-answering, billion-scale training, or
 
 formats.session(model_path,dll_path) returns a reusable classifier callable. Run bench_session.py with the extracted preview directory. Measurements exclude Python startup and imports. The tiny VT01 result does not predict GGUF latency. retorch.py accepts --interactive to keep a single llama-server alive until /exit. This interactive path has not been exercised on GGUF here.
 
-torch_backend.py depends on PyTorch for image and video classification, variational autoencoders, data workers, mixed precision, graph compilation and distributed wrappers. Only synthetic CPU updates and output shapes were checked for the media models. No trained media weights are supplied. Multi-device operation, compilation and mixed precision remain unverified. Independent higher derivatives, sparse and FFT operators, a graph compiler, and a full model ecosystem remain outside the implemented coverage.
+torch_backend.py depends on PyTorch for image and video classification, variational autoencoders, data workers, mixed precision, graph compilation and distributed wrappers. Only synthetic CPU updates and output shapes were checked for the media models. No trained media weights are supplied. Multi-device operation, compilation and mixed precision remain unverified. Independent higher derivatives, a graph compiler, and a full model ecosystem remain outside the implemented coverage.

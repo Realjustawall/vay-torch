@@ -9,8 +9,8 @@ clock=time.perf_counter
 report=dict(mode=mode,sha256=hashlib.sha256(raw).hexdigest(),steps=int(steps),device=device,
             seed=711,numpy=np.__version__,batch=8,length=64)
 start=clock()
-if mode=='vay':
-    model=LM(device)
+if mode in ('vay','compact','lowram','exact'):
+    model=LM(device,compact=mode in ('compact','lowram'),recompute=mode in ('lowram','exact'))
     train=model.train_step
     params=model.params
     ctx=no_grad
