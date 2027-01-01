@@ -1,0 +1,169 @@
+Compute
+# Dense projection, bias-free LayerNorm and causal attention.
+Fn dense(Buf a,Int x,Buf w,Int b,Int y,Int n,Int d,Int k){
+ For t,n {
+  For j,k { a[y+t*k+j]=0; }
+  For i,d {
+   Let v,a[x+t*d+i];
+   For j,k {a[y+t*k+j]+=v*w[b+i*k+j];}
+  }
+ }
+ Return 0;
+}
+Fn back(Buf a,Buf g,Int x,Buf w,Buf dw,Int b,Int y,Int n,Int d,Int k){
+ For t,n {
+  For i,d {
+   Let delta,0.0;
+   For j,k {
+    Let v,g[y+t*k+j];
+    delta+=v*w[b+i*k+j];
+    dw[b+i*k+j]+=a[x+t*d+i]*v;
+   }
+   g[x+t*d+i]+=delta;
+  }
+ }
+ Return 0;
+}
+Fn norm(Buf a,Buf g,Int x,Int y,Int n,Int d,Int reverse){
+ For t,n {
+  Let start,x+t*d;Let target,y+t*d;
+  Let mean,0.0;
+  For i,d {mean+=a[start+i];}
+  mean=mean/d;
+  Let var,0.0;
+  For i,d {Let z,a[start+i]-mean;var+=z*z;}
+  Let inv,1.0/sqrt(var/d+0.00001);
+  If reverse==0 {
+   For i,d {a[target+i]=(a[start+i]-mean)*inv;}
+  } Else {
+   Let avg,0.0;Let dot,0.0;
+   For i,d {avg+=g[target+i];dot+=g[target+i]*a[target+i];}
+   For i,d {g[start+i]+=inv*(g[target+i]-(avg+dot*a[target+i])/d);}
+  }
+ }
+ Return 0;
+}
+Fn attention(Buf a,Buf g,Int q,Int p,Int y,Int n,Int d,Int reverse){
+ Let r,d/10;Let scale,1.0/sqrt(r);
+ For h,10 {
+  For t,n {
+   Let start,q+3*d*t+h*r;
+   Let out,y+t*d+h*r;
+   Let base,p+(h*n+t)*n;
+   If reverse==0 {
+    Let high,-1000000000.0;
+    For s,t+1 {
+     Let k,q+3*d*s+d+h*r;
+     Let dot,0.0;
+     For j,r {dot+=a[start+j]*a[k+j];}
+     a[base+s]=dot*scale;
+     If a[base+s]>high {high=a[base+s];}
+    }
+    Let total,0.0;
+    For s,t+1 {a[base+s]=exp(a[base+s]-high);total+=a[base+s];}
+    For j,r {a[out+j]=0;}
+    For s,t+1 {
+     a[base+s]=a[base+s]/total;
+     For j,r {a[out+j]+=a[base+s]*a[q+3*d*s+2*d+h*r+j];}
+    }
+   } Else {
+    For s,t+1 {
+     Let k,q+3*d*s+d+h*r;
+     Let dot,0.0;
+     For j,r {
+      dot+=g[out+j]*(a[k+d+j]-a[out+j]);
+      g[k+d+j]+=g[out+j]*a[base+s];
+     }
+     Let dz,dot*a[base+s]*scale;
+     For j,r {
+      g[start+j]+=dz*a[k+j];
+      g[k+j]+=dz*a[start+j];
+     }
+    }
+   }
+  }
+ }
+ Return 0;
+}
+Main {
+ # Input, output, width, layers, context, updates, batch size
+ Buf data,0;read(data,1,1);
+ Let d,arg(3);Let layers,arg(4);Let n,arg(5);Let steps,arg(6);Let batch,arg(7);
+ check(d>0);check(d%10==0);check(d<=1280);check(layers>0);check(layers<=12);
+ check(n>0);check(n<=256);check(steps>0);check(batch>0);check(batch<=1024);
+ Let cut,integer((len(data)/10)*9);check(cut>n);
+ Let m,n*d;Let block,12*m+10*n*n;
+ Let end,layers*block;Let head,end+2*m;
+ Let stride,12*d*d;Let first,16+(256+n)*d;
+ Let last,first+stride*layers;Let count,last+256*d;
+ Buf w,count;Buf dw,count;Buf u,count;Buf v,count;
+ Buf a,head+256*n;Buf g,len(a);
+ setbits(w,0,827149398);setbits(w,1,711);
+ setbits(w,3,d);setbits(w,4,layers);setbits(w,5,n);
+ For i,count-16 {w[i+16]=random()*0.02;}
+ Let pos,0;
+ For step,steps {
+  fill(dw,0);Let loss,0.0;
+  For example,batch {
+   If pos+n>=cut {pos=0;}
+   fill(g,0);
+   For t,n {
+    Let token,integer(data[pos+t]);
+    For i,d {a[t*d+i]=w[16+token*d+i]+w[16+(256+t)*d+i];}
+   }
+   For l,layers {
+    Let x,l*block;Let b,first+l*stride;
+    norm(a,g,x,x+m,n,d,0);
+    dense(a,x+m,w,b,x+2*m,n,d,3*d);
+    attention(a,g,x+2*m,x+12*m,x+5*m,n,d,0);
+    dense(a,x+5*m,w,b+3*d*d,x+6*m,n,d,d);
+    For i,m {a[x+6*m+i]+=a[x+i];}
+    norm(a,g,x+6*m,x+7*m,n,d,0);
+    dense(a,x+7*m,w,b+4*d*d,x+8*m,n,d,4*d);
+    For i,4*m {If a[x+8*m+i]<0 {a[x+8*m+i]=0;}}
+    dense(a,x+8*m,w,b+8*d*d,x+block,n,4*d,d);
+    For i,m {a[x+block+i]+=a[x+6*m+i];}
+   }
+   norm(a,g,end,end+m,n,d,0);
+   dense(a,end+m,w,last,head,n,d,256);
+   For t,n {
+    Let out,head+256*t;Let y,integer(data[pos+t+1]);
+    Let high,a[out];
+    For i,256 {If a[out+i]>high {high=a[out+i];}}
+    Let sum,0.0;
+    For i,256 {g[out+i]=exp(a[out+i]-high);sum+=g[out+i];}
+    loss+=log(sum)+high-a[out+y];
+    For i,256 {g[out+i]=g[out+i]/sum;}
+    g[out+y]-=1;
+   }
+   back(a,g,end+m,w,dw,last,head,n,d,256);
+   norm(a,g,end,end+m,n,d,1);
+   For rev,layers {
+    Let l,layers-1-rev;Let x,l*block;Let b,first+l*stride;
+    For i,m {g[x+6*m+i]+=g[x+block+i];}
+    back(a,g,x+8*m,w,dw,b+8*d*d,x+block,n,4*d,d);
+    For i,4*m {If a[x+8*m+i]<=0 {g[x+8*m+i]=0;}}
+    back(a,g,x+7*m,w,dw,b+4*d*d,x+8*m,n,d,4*d);
+    norm(a,g,x+6*m,x+7*m,n,d,1);
+    For i,m {g[x+i]+=g[x+6*m+i];}
+    back(a,g,x+5*m,w,dw,b+3*d*d,x+6*m,n,d,d);
+    attention(a,g,x+2*m,x+12*m,x+5*m,n,d,1);
+    back(a,g,x+m,w,dw,b,x+2*m,n,d,3*d);
+    norm(a,g,x,x+m,n,d,1);
+   }
+   For t,n {
+    Let token,integer(data[pos+t]);
+    For i,d {dw[16+token*d+i]+=g[t*d+i];dw[16+(256+t)*d+i]+=g[t*d+i];}
+   }
+   pos+=n;
+  }
+  Let c1,1-pow(0.9,step+1);Let c2,1-pow(0.999,step+1);
+  For j,count-16 {
+   Let i,j+16;Let delta,dw[i]/(batch*n);
+   u[i]=0.9*u[i]+0.1*delta;v[i]=0.999*v[i]+0.001*delta*delta;
+   w[i]=w[i]*0.999997-0.0003*u[i]/c1/(sqrt(v[i]/c2)+0.00000001);
+  }
+  print(loss/(batch*n));
+ }
+ save(w,2);
+}

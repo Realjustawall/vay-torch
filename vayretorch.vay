@@ -1,0 +1,105 @@
+Compute
+# Causal byte transformer with ten attention heads and learned positions.
+Fn normalize(Buf x,Buf out,Int d){
+ Let mean,0.0;
+ For i,d {mean+=x[i];}
+ mean=mean/d;
+ Let variance,0.0;
+ For i,d {out[i]=x[i]-mean; variance+=out[i]*out[i];}
+ Let scale,1.0/sqrt(variance/d+0.00001);
+ For i,d {out[i]*=scale;}
+ Return 0;
+}
+Fn project(Buf x,Buf w,Int base,Buf out,Int rows,Int cols){
+ fill(out,0);
+ If bits(w,0)==827411542 {
+  Let pos,4*(base+cols);
+  For i,rows {
+   For j,cols {out[j]+=x[i]*i8(w,pos+i*cols+j);}
+  }
+  For j,cols {check(w[base+j]>0);out[j]*=w[base+j];}
+  Return cols+rows*cols/4;
+ }
+ For i,rows {
+  Let offset,base+i*cols;
+  Let a,x[i];
+  For j,cols {out[j]+=a*w[offset+j];}
+ }
+ Return rows*cols;
+}
+Fn attend(Buf q,Buf cache,Int start,Int t,Int d,Buf out){
+ Let headWidth,d/10;
+ Buf scores,t+1;
+ fill(out,0);
+ For h,10 {
+  Let off,h*headWidth;
+  Let best,-1000000000.0;
+  For s,t+1 {
+   Let dot,0.0;
+   For i,headWidth {dot+=q[off+i]*cache[start+2*s*d+off+i];}
+   scores[s]=dot/sqrt(headWidth);
+   If scores[s]>best {best=scores[s];}
+  }
+  Let total,0.0;
+  For s,t+1 {scores[s]=exp(scores[s]-best);total+=scores[s];}
+  For s,t+1 {
+   Let a,scores[s]/total;
+   For i,headWidth {out[off+i]+=a*cache[start+2*s*d+d+off+i];}
+  }
+ }
+ Return 0;
+}
+Main {
+ Buf w,0;read(w,1,4);
+ Buf prompt,0;text(prompt,2);
+ Let count,arg(3);
+ check(len(prompt)>0);
+ Let packed,bits(w,0)==827411542;
+ If packed==0 {check(bits(w,0)==827149398);}
+ Let d,integer(bits(w,3));
+ Let depth,integer(bits(w,4));
+ Let limit,integer(bits(w,5));
+ check(d>0);check(d%10==0);check(d<=4096);
+ check(depth>0);check(depth<=64);check(limit>0);check(limit<=4096);
+ If packed {
+  check(len(w)==16+(256.0+limit)*d+depth*(3.0*d*d+9*d)+256+64*d);
+ } Else {check(len(w)==16+(512.0+limit)*d+12.0*depth*d*d);}
+ Buf cache,2.0*d*depth*limit;
+ Buf x,d;Buf z,d;Buf q,d*3;Buf a,d;Buf tmp,d;Buf mid,4*d;Buf logits,256;
+ Buf ids,limit;
+ Let n,len(prompt);
+ If n>limit {n=limit;}
+ For i,n {ids[i]=prompt[len(prompt)-n+i];}
+ Let offset,0;
+ For step,count {
+  For row,n-offset {
+   Let t,offset+row;
+   Let word,integer(ids[t]);
+   For j,d {x[j]=w[16+word*d+j]+w[16+(256+t)*d+j];}
+   Let b,16+(256+limit)*d;
+   For layer,depth {
+    normalize(x,z,d);
+    b+=integer(project(z,w,b,q,d,3*d));
+    Let start,layer*limit*2*d;
+    For j,2*d {cache[start+t*2*d+j]=q[d+j];}
+    attend(q,cache,start,t,d,a);
+    b+=integer(project(a,w,b,tmp,d,d));
+    For j,d {x[j]+=tmp[j];}
+    normalize(x,z,d);
+    b+=integer(project(z,w,b,mid,d,4*d));
+    For j,4*d {If mid[j]<0 {mid[j]=0;}}
+    b+=integer(project(mid,w,b,tmp,4*d,d));
+    For j,d {x[j]+=tmp[j];}
+   }
+   If t==n-1 {normalize(x,z,d);project(z,w,b,logits,d,256);}
+  }
+  Let next,0;
+  For j,256 {If logits[j]>logits[next] {next=j;}}
+  emit(next);
+  If n==limit {
+   For i,n-1 {ids[i]=ids[i+1];}
+   offset=0;
+  } Else {offset=n;n+=1;}
+  ids[n-1]=next;
+ }
+}

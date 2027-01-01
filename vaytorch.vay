@@ -1,0 +1,63 @@
+Compute
+# VT01 multiclass logistic regression. Preserve the existing argument and file layout.
+Main {
+ Buf mode,0;text(mode,1);
+ Buf x,0;read(x,2,4);
+ Let n,integer(bits(x,0));Let d,integer(bits(x,1));
+ check(n>0);check(d>0);check(d<=65536);
+ Let training,0;
+ If len(mode)==5 {
+  check(mode[0]==116);check(mode[1]==114);check(mode[2]==97);check(mode[3]==105);check(mode[4]==110);
+  training=1;
+ } Else {
+  check(len(mode)==7);check(mode[0]==112);check(mode[1]==114);check(mode[2]==101);check(mode[3]==100);
+  check(mode[4]==105);check(mode[5]==99);check(mode[6]==116);
+ }
+ check(len(x)==2+1.0*n*(d+training));
+ Let k,0;Let batch,1;Let epochs,1;Let rate,0.0;
+ Buf stored,0;
+ If training==1 {
+  k=arg(4);batch=arg(5);epochs=arg(6);rate=decimal(7);
+  check(batch>0);check(batch<=n);check(epochs>0);check(rate>0);
+ } Else {
+  read(stored,3,4);check(bits(stored,0)==825250902);check(bits(stored,1)==d);
+  k=integer(bits(stored,2));check(len(stored)==3+1.0*k*(d+1));
+ }
+ check(k>=2);check(k<=4096);
+ Let count,k*(d+1);
+ Buf w,3+count;Buf g,count;Buf score,k;Buf labels,n;
+ If training==0 {copy(w,0,stored,0,len(w));}
+ setbits(w,0,825250902);setbits(w,1,d);setbits(w,2,k);
+ For epoch,epochs {
+  Let used,0;
+  For row,n {
+   Let start,2+row*d;
+   Let best,0;
+   For c,k {
+    Let s,0.0;
+    For j,d {s+=x[start+j]*w[3+c*d+j];}
+    score[c]=s+w[3+k*d+c];
+    If score[c]>score[best] {best=c;}
+   }
+   If training==0 {setbits(labels,row,best);}
+   Else {
+    Let y,integer(bits(x,2+n*d+row));check(y<k);
+    Let maxScore,score[best];Let total,0.0;
+    For c,k {score[c]=exp(score[c]-maxScore);total+=score[c];}
+    For c,k {
+     Let delta,score[c]/total;
+     If c==y {delta-=1;}
+     For j,d {g[c*d+j]+=delta*x[start+j];}
+     g[k*d+c]+=delta;
+    }
+    used+=1;
+    If row==n-1 {batch=used;}
+    If used==batch {
+     For j,count {w[3+j]-=rate*g[j]/used;}
+     fill(g,0);used=0;batch=arg(5);
+    }
+   }
+  }
+ }
+ If training==1 {save(w,3);} Else {save(labels,4);}
+}
