@@ -87,6 +87,7 @@ Fn attention(Buf a,Buf g,Int q,Int p,Int y,Int n,Int d,Int reverse){
 }
 Main {
  # Input, output, width, layers, context, updates, batch size
+ check(argc()>=7);check(argc()<=9);
  Buf data,0;read(data,1,1);
  Let d,arg(3);Let layers,arg(4);Let n,arg(5);Let steps,arg(6);Let batch,arg(7);
  check(d>0);check(d%10==0);check(d<=1280);check(layers>0);check(layers<=12);
@@ -101,7 +102,21 @@ Main {
  setbits(w,0,827149398);setbits(w,1,711);
  setbits(w,3,d);setbits(w,4,layers);setbits(w,5,n);
  For i,count-16 {w[i+16]=random()*0.02;}
- Let pos,0;
+ Let pos,0;Let completed,0;
+ # Checkpoint stores model, moments, cursor and optimizer step.
+ Let size,8.0+3.0*count;
+ Buf state,0;
+ If argc()>7 {check(size<=268435456);}
+ If argc()==9 {
+  read(state,9,4);check(len(state)==size);
+  check(bits(state,0)==827016022);
+  completed=integer(bits(state,1));pos=integer(bits(state,2));
+  check(bits(state,3)==batch);check(bits(state,4)==len(data));
+  check(bits(state,5)==checksum(data));check(pos<cut);check(pos%n==0);check(bits(state,8)==bits(w,0));
+  check(bits(state,11)==d);check(bits(state,12)==layers);check(bits(state,13)==n);
+  copy(w,0,state,8,count);copy(u,0,state,8+count,count);copy(v,0,state,8+2*count,count);
+ }
+ check(steps<=268435456-completed);
  For step,steps {
   fill(dw,0);Let loss,0.0;
   For example,batch {
@@ -157,7 +172,7 @@ Main {
    }
    pos+=n;
   }
-  Let c1,1-pow(0.9,step+1);Let c2,1-pow(0.999,step+1);
+  Let c1,1-pow(0.9,completed+step+1);Let c2,1-pow(0.999,completed+step+1);
   For j,count-16 {
    Let i,j+16;Let delta,dw[i]/(batch*n);
    u[i]=0.9*u[i]+0.1*delta;v[i]=0.999*v[i]+0.001*delta*delta;
@@ -166,4 +181,11 @@ Main {
   print(loss/(batch*n));
  }
  save(w,2);
+ If argc()>7 {
+  resize(state,size);
+  setbits(state,0,827016022);setbits(state,1,completed+steps);
+  setbits(state,2,pos);setbits(state,3,batch);setbits(state,4,len(data));
+  copy(state,8,w,0,count);copy(state,8+count,u,0,count);copy(state,8+2*count,v,0,count);
+  setbits(state,5,checksum(data));save(state,8);
+ }
 }
